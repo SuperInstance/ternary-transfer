@@ -4,6 +4,10 @@
 //! and apply it to a new one. Provides strategies for knowledge transfer, domain gap
 //! measurement, and negative transfer detection.
 
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
+
 pub mod domain;
 pub mod negative;
 pub mod score;

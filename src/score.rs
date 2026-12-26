@@ -29,7 +29,11 @@ impl TransferScore {
             target.features.iter().map(|f| f.importance.abs()).collect();
 
         let total_importance: f64 = target_importance.iter().sum();
-        if total_importance == 0.0 || transferred.feature_count() == 0 {
+        let unusable = !total_importance.is_finite()
+            || !source_performance.is_finite()
+            || !baseline_performance.is_finite()
+            || transferred.weights().iter().any(|w| !w.is_finite());
+        if unusable || total_importance == 0.0 || transferred.feature_count() == 0 {
             return Self {
                 estimated_performance: baseline_performance,
                 improvement: 0.0,
@@ -50,8 +54,10 @@ impl TransferScore {
         }
 
         let norm_alignment = alignment / total_importance;
-        let estimated = (baseline_performance + 0.3 * norm_alignment + 0.2 * source_performance)
-            .clamp(0.0, 1.0);
+        // A heuristic, not a measurement. Knowledge that says nothing changes
+        // nothing, however well it did at its source.
+        let gain = norm_alignment * (0.3 + 0.2 * source_performance.clamp(0.0, 1.0));
+        let estimated = (baseline_performance + gain).clamp(0.0, 1.0);
 
         let improvement = estimated - baseline_performance;
         let relative = if baseline_performance > 0.0 {

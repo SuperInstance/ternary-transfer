@@ -1,11 +1,16 @@
 //! Transfer strategies: how to move knowledge from source to target.
 
+use std::collections::HashMap;
+
 use crate::{
     DomainGap, KnowledgeMatrix, NegativeTransferDetector, SourceTask, TargetTask, TransferResult,
     TransferScore,
 };
 
 /// How to transfer knowledge between tasks.
+/// Most blending steps [`TransferStrategy::Progressive`] will run.
+const MAX_STEPS: usize = 10_000;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum TransferStrategy {
     /// Copy source knowledge directly to target.
@@ -27,14 +32,24 @@ impl TransferStrategy {
     pub fn execute(&self, source: &SourceTask, target: &TargetTask) -> TransferResult {
         let domain_gap = DomainGap::compute(source, target);
 
+        // Source weights belong to source features; line them up with the
+        // target's features by name.
+        let by_name: HashMap<&str, f64> = source
+            .features
+            .iter()
+            .zip(source.knowledge.weights())
+            .map(|(f, &w)| (f.name.as_str(), w))
+            .collect();
+        let matched: Vec<Option<f64>> = target
+            .features
+            .iter()
+            .map(|f| by_name.get(f.name.as_str()).copied())
+            .collect();
+        let aligned = KnowledgeMatrix::new(matched.iter().map(|w| w.unwrap_or(0.0)).collect());
+
         let default_baseline = KnowledgeMatrix::zeros(target.feature_count());
         let knowledge = match self {
-            TransferStrategy::DirectCopy => {
-                let count = target.feature_count().min(source.knowledge.feature_count());
-                let mut weights = vec![0.0; target.feature_count()];
-                weights[..count].copy_from_slice(&source.knowledge.weights()[..count]);
-                KnowledgeMatrix::new(weights)
-            }
+            TransferStrategy::DirectCopy => aligned.clone(),
 
             TransferStrategy::WeightedBlend { alpha } => {
                 let baseline = target
@@ -43,7 +58,7 @@ impl TransferStrategy {
                     .unwrap_or(&default_baseline);
                 // Result is always sized to the target, regardless of whether
                 // the source has fewer or more features than the target.
-                blend_to_target(&source.knowledge, baseline, *alpha, target.feature_count())
+                blend_to_target(&aligned, baseline, *alpha, target.feature_count())
             }
 
             TransferStrategy::SelectiveTransfer { feature_indices } => {
@@ -60,8 +75,8 @@ impl TransferStrategy {
 
                 // Overwrite selected features from source.
                 for &idx in feature_indices {
-                    if idx < n && idx < source.knowledge.feature_count() {
-                        weights[idx] = source.knowledge.weights()[idx];
+                    if let Some(Some(w)) = matched.get(idx) {
+                        weights[idx] = *w;
                     }
                 }
                 KnowledgeMatrix::new(weights)
@@ -81,15 +96,15 @@ impl TransferStrategy {
                 let mut current: Vec<f64> = (0..n)
                     .map(|i| baseline.weights().get(i).copied().unwrap_or(0.0))
                     .collect();
-                for _ in 0..*steps {
+                for _ in 0..(*steps).min(MAX_STEPS) {
                     let mut next = vec![0.0; n];
                     for (i, slot) in next.iter_mut().enumerate() {
-                        let s = source.knowledge.weights().get(i).copied().unwrap_or(0.0);
+                        let s = aligned.weights()[i];
                         let c = current[i];
                         *slot = (s * alpha + c * (1.0 - alpha)).clamp(-1.0, 1.0);
                     }
                     current = next;
-                    alpha *= decay;
+                    alpha = (alpha * decay).clamp(0.0, 1.0);
                     if alpha < 0.01 {
                         break;
                     }
@@ -98,12 +113,18 @@ impl TransferStrategy {
             }
         };
 
-        let score = TransferScore::compute(
+        let mut score = TransferScore::compute(
             source.source_performance,
             target.baseline_performance,
             &knowledge,
             target,
         );
+
+        // Confidence is the share of target features the source knows about.
+        if score.confidence > 0.0 {
+            let found = matched.iter().filter(|w| w.is_some()).count();
+            score.confidence = found as f64 / matched.len() as f64;
+        }
 
         let negative_detected = NegativeTransferDetector::detect(&score, &domain_gap);
 

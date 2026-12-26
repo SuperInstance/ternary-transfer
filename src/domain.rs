@@ -51,12 +51,12 @@ impl DomainGap {
         // overlap = 2|shared| / (|S| + |T|), counting each source feature whose
         // name appears in the target (matches the previously documented ratio).
         let overlap = if total_features > 0 {
-            2.0 * shared_count as f64 / total_features as f64
+            (2.0 * shared_count as f64 / total_features as f64).min(1.0)
         } else {
             0.0
         };
 
-        let importance_div = if shared_count > 0 {
+        let importance_div = if shared_count > 0 && importance_diff.is_finite() {
             importance_diff / shared_count as f64
         } else {
             1.0

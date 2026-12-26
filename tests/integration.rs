@@ -534,3 +534,123 @@ mod tests {
         );
     }
 }
+
+mod by_name {
+    use ternary_transfer::task::FeatureDescriptor;
+    use ternary_transfer::*;
+
+    fn feature(name: String, importance: f64, bias: Ternary) -> FeatureDescriptor {
+        FeatureDescriptor {
+            name,
+            importance,
+            ternary_bias: bias,
+        }
+    }
+
+    #[test]
+    fn weights_follow_feature_names_in_every_strategy() {
+        let mut s = 3u64;
+        let mut rnd = |n: u64| {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s % n
+        };
+        for _ in 0..300 {
+            let names = ["a", "b", "c", "d", "e"];
+            let mut src: Vec<(&str, f64)> = Vec::new();
+            let mut tgt: Vec<&str> = Vec::new();
+            for n in names {
+                if rnd(2) == 0 {
+                    let at = rnd(src.len() as u64 + 1) as usize;
+                    src.insert(at, (n, rnd(201) as f64 / 100.0 - 1.0));
+                }
+                if rnd(2) == 0 {
+                    let at = rnd(tgt.len() as u64 + 1) as usize;
+                    tgt.insert(at, n);
+                }
+            }
+            let source = SourceTask::new(
+                "s",
+                src.iter()
+                    .map(|(n, _)| feature(n.to_string(), 0.5, Ternary::Positive))
+                    .collect(),
+                KnowledgeMatrix::new(src.iter().map(|x| x.1).collect()),
+            );
+            let target = TargetTask::new(
+                "t",
+                tgt.iter()
+                    .map(|n| feature(n.to_string(), 0.5, Ternary::Positive))
+                    .collect(),
+            );
+            let want: Vec<f64> = tgt
+                .iter()
+                .map(|n| src.iter().find(|x| x.0 == *n).map_or(0.0, |x| x.1))
+                .collect();
+            let all = (0..tgt.len()).collect();
+            for strategy in [
+                TransferStrategy::DirectCopy,
+                TransferStrategy::WeightedBlend { alpha: 1.0 },
+                TransferStrategy::SelectiveTransfer {
+                    feature_indices: all,
+                },
+                TransferStrategy::Progressive {
+                    initial_alpha: 1.0,
+                    decay: 0.5,
+                    steps: 1,
+                },
+            ] {
+                let got = strategy.execute(&source, &target);
+                assert_eq!(
+                    got.knowledge.weights(),
+                    want,
+                    "{src:?} {tgt:?} {strategy:?}"
+                );
+                let found = tgt
+                    .iter()
+                    .filter(|n| src.iter().any(|x| x.0 == **n))
+                    .count();
+                let confidence = if tgt.is_empty() {
+                    0.0
+                } else {
+                    found as f64 / tgt.len() as f64
+                };
+                assert_eq!(got.score.confidence, confidence);
+            }
+        }
+    }
+
+    #[test]
+    fn no_knowledge_means_no_improvement() {
+        let target = TargetTask::new("t", vec![feature("a".into(), 1.0, Ternary::Positive)]);
+        let score = TransferScore::compute(1.0, 0.4, &KnowledgeMatrix::zeros(1), &target);
+        assert_eq!(score.improvement, 0.0);
+    }
+
+    #[test]
+    fn non_finite_input_shows_nothing() {
+        let target = TargetTask::new("t", vec![feature("a".into(), 1.0, Ternary::Positive)]);
+        for (source, weight) in [(f64::NAN, 1.0), (1.0, f64::NAN)] {
+            let k = KnowledgeMatrix::new(vec![weight]);
+            let score = TransferScore::compute(source, 0.4, &k, &target);
+            assert_eq!(score.improvement, 0.0);
+            assert_eq!(score.confidence, 0.0);
+        }
+    }
+
+    #[test]
+    fn huge_step_count_returns() {
+        let features = vec![feature("a".into(), 1.0, Ternary::Positive)];
+        let source = SourceTask::new("s", features.clone(), KnowledgeMatrix::new(vec![1.0]));
+        let target = TargetTask::new("t", features);
+        let strategy = TransferStrategy::Progressive {
+            initial_alpha: 0.5,
+            decay: 2.0,
+            steps: usize::MAX,
+        };
+        assert_eq!(
+            strategy.execute(&source, &target).knowledge.weights(),
+            [1.0]
+        );
+    }
+}

@@ -6,7 +6,7 @@ Transfer learning library for ternary agents — take knowledge learned in one e
 
 Transfer learning is the single biggest lever for reducing sample complexity in RL and agent-based systems. When two tasks share structure, a good transfer can cut learning time by orders of magnitude. When they don't, **negative transfer** — applying irrelevant or misleading knowledge — can set you back further than starting from scratch.
 
-This crate provides a principled framework for that decision: measure the **domain gap** between source and target, score the expected benefit, and detect negative transfer before it corrupts your agent.
+This crate offers simple heuristics for that decision: measure the **domain gap** between source and target, estimate the benefit, and flag likely negative transfer. The estimate is a formula over your feature descriptions; nothing is trained or measured here.
 
 ## How It Works
 
@@ -14,7 +14,7 @@ This crate provides a principled framework for that decision: measure the **doma
 
 Each agent's learned knowledge is stored as a `KnowledgeMatrix` — a vector of weights in **[-1.0, 1.0]**, each with a ternary sign (Negative / Neutral / Positive):
 
-```
+```text
 w_i ∈ [-1, 1],  sign(w_i) ∈ {−1, 0, +1}
 ```
 
@@ -24,7 +24,7 @@ The ternary sign is thresholded at ±0.33, matching the three-valued logic used 
 
 The domain gap between source **S** and target **T** is a weighted metric:
 
-```
+```text
 gap(S, T) = 0.4 · (1 − overlap) + 0.3 · Δ_importance + 0.3 · Δ_bias
 ```
 
@@ -39,7 +39,7 @@ Where:
 
 | Strategy | Formula | When to use |
 |---|---|---|
-| **DirectCopy** | w_target[i] ← w_source[i] | gap < 0.2 |
+| **DirectCopy** | w_target[name] ← w_source[name], 0 if the source lacks it | gap < 0.2 |
 | **WeightedBlend** | w ← α·w_source + (1−α)·w_target | gap < 0.4 |
 | **SelectiveTransfer** | w_target[idx] ← w_source[idx] only | gap < 0.6 |
 | **Progressive** | w ← blend, α *= decay per step | gap ≥ 0.6 |
@@ -48,11 +48,11 @@ Where:
 
 Estimated performance after transfer:
 
-```
-P_est = clamp(P_baseline + 0.3 · alignment + 0.2 · P_source, 0, 1)
+```text
+P_est = clamp(P_baseline + alignment · (0.3 + 0.2 · P_source), 0, 1)
 ```
 
-Where alignment rewards matching the target's ternary bias weighted by feature importance.
+Where alignment rewards matching the target's ternary bias weighted by feature importance. All-zero knowledge gives zero improvement. Non-finite input gives zero improvement and zero confidence. Confidence is the share of target features that the source has. Weights are matched to features by name in every strategy. Progressive transfer runs at most 10,000 steps.
 
 ### Negative Transfer Detection
 
@@ -65,6 +65,7 @@ Risk levels: **Low** (gap < 0.4) → **Medium** (< 0.6) → **High** (< 0.8) →
 ## Quick Start
 
 ```rust
+use ternary_transfer::task::FeatureDescriptor;
 use ternary_transfer::*;
 
 // Define source task with learned knowledge
@@ -109,11 +110,9 @@ println!("Negative transfer: {}", result.negative_detected);
 
 ## Architecture Notes
 
-The ternary ecosystem rests on a **conservation law**: the sum of agent population fractions γ (choose) + η (avoid) must equal the total active population, with the remainder in the neutral (unknown) state. Transfer learning shifts these fractions by moving weights — a DirectCopy pushes the target toward the source's γ+η distribution, while a WeightedBlend interpolates between two distributions. The domain gap quantifies how far apart those distributions are.
+`KnowledgeMatrix::cosine_similarity` provides the vector-space view of how two sets of weights relate:
 
-`KnowledgeMatrix::cosine_similarity` provides the vector-space view of this relationship:
-
-```
+```text
 cos(θ) = (w_S · w_T) / (‖w_S‖ · ‖w_T‖)
 ```
 
@@ -125,6 +124,20 @@ This is the same inner-product geometry used in the correlation metrics of `tern
 - Rosenstein, M. T. et al. (2005). *"Transfer Learning with Risk of Negative Transfer."* ICML.
 - Yosinski, J. et al. (2014). *"How Transferable Are Features in Deep Neural Networks?"* NeurIPS.
 - Torrey, L. & Shavlik, J. (2010). *"Transfer Learning."* Handbook of Research on Machine Learning.
+
+## Install
+
+```toml
+[dependencies]
+ternary-transfer = "0.2"
+```
+
+The current release number is listed on crates.io (see crates.io).
+
+## Version history
+
+- **0.2.0** (see crates.io): Knowledge is now matched to features by name, and empty knowledge no longer scores as an improvement.
+- **0.1.0** (see crates.io): first release.
 
 ## License
 
